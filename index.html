@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>實習醫學生管理系統</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f5,#0f1512);--card:light-dark(#fff,#18201c);--ink:light-dark(#14201a,#e9efe9);--mute:light-dark(#5d6b63,#9aa8a0);--line:light-dark(#dfe5e0,#2a352f);--acc:#00875a;--acc2:light-dark(#e3f4ec,#123326);--warn:#c2410c;--bad:#b91c1c;
+--c-in:#2f6fd0;--c-out:#d9822b;--c-ob:#d64f8a;--c-er:#c0392b;--c-el:#5d8f6a;--c-ext:#7c5cc4;--c-mk:#9aa3a0}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;font-size:16px}
+button{min-height:40px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{min-height:40px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--card)}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-size:13px;color:var(--mute);font-weight:500}
+.wrap{max-width:1240px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.muted{color:var(--mute);font-size:14px}
+.hidden{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--acc);color:#fff}
+header .wrap{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding-block:12px}
+header h1{font-size:20px;margin:0;margin-inline-end:auto}
+header nav{display:flex;gap:4px;flex-wrap:wrap}
+header nav a{color:#fff;text-decoration:none;padding:8px 12px;border-radius:8px}
+header nav a.on{background:rgba(255,255,255,.2);font-weight:700}
+header .who{font-size:13px;opacity:.9}
+header button{background:transparent;color:#fff;border-color:rgba(255,255,255,.5);min-height:36px}
+</style>
+<header><div class="wrap">
+  <h1>實習醫學生管理系統</h1>
+  <nav id="nav" class="hidden">
+    <a href="#home" data-v="home">本週總覽</a>
+    <a href="#students" data-v="students">學生</a>
+    <a href="#todos" data-v="todos">待辦</a>
+  </nav>
+  <span class="who" id="who"></span>
+  <button id="logout" class="hidden">登出</button>
+</div></header>
+
+<style>
+#login{max-width:420px;margin:12vh auto;padding:28px}
+#login h2{margin:0 0 4px;font-size:28px;line-height:1.1}
+#login form{display:grid;gap:12px;margin-top:20px}
+#login .err{color:var(--bad);font-size:14px;min-height:1.2em}
+</style>
+<main id="login" class="card hidden">
+  <h2>登入</h2>
+  <p class="muted">輸入學校信箱，系統會寄 6 位數驗證碼給你。</p>
+  <form id="f-email">
+    <label for="email">學校信箱</label>
+    <input id="email" type="email" required autocomplete="email" placeholder="學號@mail.ndmutsgh.edu.tw">
+    <button class="pri" type="submit">寄驗證碼</button>
+  </form>
+  <form id="f-code" class="hidden">
+    <label for="code">驗證碼</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6,8}">
+    <button class="pri" type="submit">登入</button>
+    <button type="button" id="back">改用其他信箱</button>
+  </form>
+  <p class="err" id="lerr"></p>
+</main>
+
+<style>
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0 20px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;text-align:left;min-height:auto}
+.kpi b{display:block;font-size:34px;line-height:1.1}
+.kpi.alert b{color:var(--warn)}
+.top{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+.top h2{margin:0;font-size:32px;line-height:1.1;margin-inline-end:auto}
+.hosp{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.hosp .card{padding:14px;cursor:pointer}
+.hosp .n{font-size:30px;font-weight:700;line-height:1.1}
+.hosp .ext{font-size:12px;color:var(--c-ext);font-weight:700}
+.bar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin:8px 0 4px;background:var(--line)}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:4px;vertical-align:-1px}
+</style>
+<main id="v-home" class="wrap hidden">
+  <div class="top">
+    <h2 id="home-title">本週總覽</h2>
+    <label class="muted">查詢日期 <input type="date" id="qdate"></label>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="legend" id="id-legend"></div>
+  <div class="hosp" id="hosp" style="margin-top:12px"></div>
+  <div id="hosp-list" class="card hidden" style="margin-top:16px"></div>
+</main>
+
+<style>
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:13px;background:var(--acc2);color:var(--ink)}
+.tag.bad{background:#fde2e2;color:#8a1c1c}.tag.warn{background:#ffedd5;color:#7c2d12}.tag.ext{background:#ede7fb;color:#4c2f8f}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--acc2)}
+</style>
+<main id="v-students" class="wrap hidden">
+  <div class="top"><h2>學生</h2><span class="muted" id="st-count"></span></div>
+  <div class="filters">
+    <input id="s-q" placeholder="姓名或學號" style="flex:1 1 200px">
+    <select id="s-hosp"><option value="">本週醫院：全部</option></select>
+    <select id="s-id"><option value="">身分別：全部</option></select>
+    <select id="s-status"><option value="">狀態：全部</option></select>
+    <select id="s-chk"><option value="">必修檢核：全部</option><option>缺</option><option>需確認</option><option>符合</option><option>長期外放</option></select>
+  </div>
+  <div class="scroll card" style="padding:0"><table id="st-table"></table></div>
+</main>
+
+<style>
+#v-student h2{font-size:32px;line-height:1.1;margin:8px 0}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 16px;margin:12px 0}
+.info div>span:first-child{display:block;font-size:13px;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:6px;margin-top:8px}
+.wk{border-radius:8px;padding:6px 8px;color:#fff;font-size:13px;line-height:1.3}
+.wk small{display:block;opacity:.85;font-size:11px}
+.wk.now{outline:3px solid var(--ink);outline-offset:1px}
+.sem{margin-top:20px}
+.chk{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chk .tag{font-size:14px;padding:4px 10px}
+</style>
+<main id="v-student" class="wrap hidden">
+  <button id="st-back" type="button">← 回學生列表</button>
+  <div id="st-body"></div>
+</main>
+
+<style>
+.todo td{white-space:normal}
+.todo input[type=checkbox]{width:22px;height:22px;min-height:auto}
+.todo tr.done td{color:var(--mute)}
+</style>
+<main id="v-todos" class="wrap hidden">
+  <div class="top"><h2>待辦</h2>
+    <select id="t-f"><option value="open">未完成</option><option value="all">全部</option></select></div>
+  <div class="scroll card todo" style="padding:0;margin-top:12px"><table id="t-table"></table></div>
+</main>
+
+<p class="wrap muted" id="status"></p>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
+<script>
+{
+const SB_URL = 'https://fgrdpybegmnhcamfjoss.supabase.co';
+const SB_KEY = 'sb_publishable_-XZW5VJ0_3AC1y78GmLqMg_V_OWe68e';
+const sb = supabase.createClient(SB_URL, SB_KEY);
+
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CAT_COL = {'內科':'var(--c-in)','外科':'var(--c-out)','婦兒':'var(--c-ob)','急重':'var(--c-er)','自選':'var(--c-el)','待排科':'var(--c-el)'};
+const IDS = ['軍費生','公費生','自費生','自費僑生','代訓生'];
+const ID_COL = ['#00875a','#2f6fd0','#d9822b','#d64f8a','#7c5cc4'];
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+
+let S = {admin:false, me:null, weeks:[], hosp:{}, dept:{}, marker:{}, rules:{}, students:[], sched:{}, todos:[]};
+
+const msg = t => { $('status').textContent = t || ''; };
+
+async function all(table, select, order) {
+  let out = [], from = 0;
+  for (;;) {
+    let q = sb.from(table).select(select).range(from, from + 999);
+    if (order) for (const o of order) q = q.order(o);
+    const {data, error} = await q;
+    if (error) throw error;
+    out = out.concat(data);
+    if (data.length < 1000) return out;
+    from += 1000;
+  }
+}
+
+// ---------- login ----------
+let pendingEmail = '';
+$('f-email').addEventListener('submit', async e => {
+  e.preventDefault(); $('lerr').textContent = '';
+  pendingEmail = $('email').value.trim().toLowerCase();
+  const {error} = await sb.auth.signInWithOtp({email: pendingEmail, options:{shouldCreateUser:true}});
+  if (error) { $('lerr').textContent = '寄送失敗：' + error.message; return; }
+  $('f-email').classList.add('hidden'); $('f-code').classList.remove('hidden'); $('code').focus();
+  $('lerr').textContent = '';
+});
+$('f-code').addEventListener('submit', async e => {
+  e.preventDefault();
+  const {error} = await sb.auth.verifyOtp({email: pendingEmail, token: $('code').value.trim(), type:'email'});
+  if (error) { $('lerr').textContent = '驗證碼錯誤或已過期：' + error.message; return; }
+  start();
+});
+$('back').addEventListener('click', () => { $('f-code').classList.add('hidden'); $('f-email').classList.remove('hidden'); });
+$('logout').addEventListener('click', async () => { await sb.auth.signOut(); location.hash = ''; location.reload(); });
+
+// ---------- load ----------
+async function start() {
+  const {data:{session}} = await sb.auth.getSession();
+  if (!session) { show('login'); return; }
+  $('who').textContent = session.user.email;
+  $('logout').classList.remove('hidden');
+  msg('載入資料中…');
+  try {
+    const {data:adm} = await sb.rpc('is_admin');
+    S.admin = !!adm;
+    const [weeks, hosp, dept, markers, rules, students, sched] = await Promise.all([
+      all('weeks','*',['week_no']), all('hospitals','*',['sort_order']), all('departments','*'),
+      all('markers','*'), all('rules','*'),
+      all('students','*',['student_id']),
+      all('schedule','student_id,week_no,hospital_code,dept_code,dept_raw,marker_code',['student_id','week_no'])
+    ]);
+    S.weeks = weeks;
+    hosp.forEach(h => S.hosp[h.code] = h);
+    dept.forEach(d => S.dept[d.code] = d);
+    markers.forEach(m => S.marker[m.code] = m);
+    rules.forEach(r => S.rules[r.key] = r.value);
+    S.students = students;
+    S.sched = {};
+    sched.forEach(r => (S.sched[r.student_id] ||= {})[r.week_no] = r);
+    if (S.admin) S.todos = await all('todos','*',['created_at']);
+    msg('');
+  } catch (err) { msg('讀取失敗：' + err.message); return; }
+
+  if (!S.admin) {
+    if (!S.students.length) { show('none'); msg('這個信箱沒有對應的學生資料，請洽醫學系辦公室。'); return; }
+    S.me = S.students[0].student_id;
+    location.hash = 'student-' + S.me;
+  } else {
+    $('nav').classList.remove('hidden');
+    fillFilters();
+  }
+  if (!$('qdate').value) $('qdate').value = todayStr();
+  route();
+}
+
+// ---------- helpers ----------
+function weekOf(dateStr) {
+  const w = S.weeks.find(w => dateStr >= w.start_date && dateStr <= w.end_date);
+  return w ? w.week_no : null;
+}
+function cell(r) {   // describe one schedule cell
+  if (!r) return {label:'未排', col:'var(--c-mk)', marker:'空', counts:false, head:false};
+  if (r.marker_code) { const m = S.marker[r.marker_code] || {}; return {label:r.marker_code, col:'var(--c-mk)', marker:r.marker_code, counts:!!m.counts_weeks, head:!!m.counts_headcount}; }
+  const h = S.hosp[r.hospital_code] || {};
+  const d = S.dept[r.dept_code];
+  const cat = d ? d.category : (h.is_external ? '外院' : '待排科');
+  const label = h.is_external ? (r.hospital_code + (d && r.dept_code !== '出國' ? '－' + r.dept_code : r.dept_raw ? '－' + r.dept_raw : '')) : (r.dept_code ? r.dept_code : '三總（待排科）');
+  const dlabel = d && r.dept_code !== '出國' ? (d.name || r.dept_code) : (r.dept_raw || (h.is_external ? '（科別未填）' : '待排科'));
+  return {label, dlabel, hosp:r.hospital_code, ext:!!h.is_external, cat, col: h.is_external ? 'var(--c-ext)' : (CAT_COL[cat] || 'var(--c-el)'), counts:true, head:true};
+}
+
+// 必修檢核（與 v3 公式相同邏輯；外院週一律算自選，學期外放超過門檻＝長期外放、外院認列）
+function check(st) {
+  if (['休學','延長修業未進實習'].includes(st.status)) return {state:'—', text:'—', detail:[]};
+  const req = S.rules.req_weeks || {}, thr = S.rules.long_term_threshold_weeks ?? 8;
+  const sc = S.sched[st.student_id] || {};
+  let miss = [], review = false, longTerm = false, detail = [];
+  for (const sem of ['六上','六下']) {
+    const wks = S.weeks.filter(w => w.semester === sem);
+    const cnt = {'內科':0,'外科':0,'婦兒':0,'急重':0,'自選':0}; let ext = 0;
+    for (const w of wks) {
+      const c = cell(sc[w.week_no]);
+      if (c.marker === '已修') review = true;
+      if (!c.counts) continue;
+      if (c.ext) { ext++; cnt['自選']++; } else if (cnt[c.cat] !== undefined) cnt[c.cat]++;
+    }
+    const lt = ext > thr; if (lt) longTerm = true;
+    detail.push({sem, cnt, ext, lt});
+    if (!lt) for (const k of ['內科','外科','婦兒','急重']) {
+      const need = (req[sem] || {})[k] || 0;
+      if (cnt[k] < need) miss.push(`${sem}${k}缺${need - cnt[k]}`);
+    }
+  }
+  if (miss.length) return {state: review ? '需確認' : '缺', text:(review ? '需確認｜' : '') + '缺 ' + miss.join('、'), detail};
+  if (longTerm) return {state:'長期外放', text:'長期外放（外院認列）', detail};
+  return {state:'符合', text:'符合', detail};
+}
+const chkTag = c => `<span class="tag ${c.state==='缺'?'bad':c.state==='需確認'?'warn':c.state==='長期外放'?'ext':''}">${esc(c.text)}</span>`;
+const exam = s => s.exam_result === '通過' ? `通過（${esc(s.exam_session)}）` : esc(s.exam_result || '—');
+
+// ---------- views ----------
+function show(v) {
+  for (const id of ['login','v-home','v-students','v-student','v-todos']) $(id).classList.add('hidden');
+  if (v === 'login') $('login').classList.remove('hidden');
+  else if (v !== 'none') $('v-' + v).classList.remove('hidden');
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v || (v === 'student' && a.dataset.v === 'students')));
+}
+function route() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('student-')) return renderStudent(h.slice(8));
+  if (!S.admin) return renderStudent(S.me);
+  if (h === 'students') return renderStudents();
+  if (h === 'todos') return renderTodos();
+  renderHome();
+}
+window.addEventListener('hashchange', () => { if (S.weeks.length) route(); });
+
+function renderHome() {
+  show('home');
+  const d = $('qdate').value || todayStr(), wk = weekOf(d);
+  const w = S.weeks.find(x => x.week_no === wk);
+  $('home-title').textContent = wk ? `W${wk}（${w.start_date.slice(5)}–${w.end_date.slice(5)}）各院實習人數` : '查詢日期不在實習期間';
+  const by = {}; let unplanned = 0;
+  for (const st of S.students) {
+    if (['休學','延長修業未進實習'].includes(st.status)) continue;
+    const c = cell((S.sched[st.student_id] || {})[wk]);
+    if (c.marker === '空') { unplanned++; continue; }
+    if (!c.head) continue;
+    (by[c.hosp] ||= []).push({st, c});
+  }
+  const checks = S.students.map(check);
+  const k = [
+    ['未完成待辦', S.todos.filter(t => !t.done).length, '#todos', true],
+    ['必修不足', checks.filter(c => c.state === '缺').length, '#students', true],
+    ['需人工確認', checks.filter(c => c.state === '需確認').length, '#students', false],
+    ['本週未排課', unplanned, '#students', true],
+    ['在學人數', S.students.filter(s => s.status === '在學').length, '#students', false],
+  ];
+  $('kpis').innerHTML = k.map(([t,n,href,a]) => `<button class="kpi ${a && n ? 'alert' : ''}" data-href="${href}"><span class="muted">${t}</span><b>${n}</b></button>`).join('');
+  $('id-legend').innerHTML = IDS.map((x,i) => `<span><i class="dot" style="background:${ID_COL[i]}"></i>${x}</span>`).join('');
+  const order = Object.values(S.hosp).map(h => h.code).filter(c => by[c]);
+  $('hosp').innerHTML = order.map(code => {
+    const list = by[code], h = S.hosp[code];
+    const seg = IDS.map((x,i) => { const n = list.filter(r => r.st.identity === x).length; return n ? `<i style="width:${n/list.length*100}%;background:${ID_COL[i]}"></i>` : ''; }).join('');
+    const parts = IDS.map(x => [x, list.filter(r => r.st.identity === x).length]).filter(p => p[1]).map(p => `${p[0].replace('生','')} ${p[1]}`).join('　');
+    return `<div class="card" data-h="${esc(code)}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(h.full_name || code)}</b>${h.is_external ? '<span class="ext">外院</span>' : ''}</div><div class="n">${list.length}</div><div class="bar">${seg}</div><div class="muted">${parts}</div></div>`;
+  }).join('') || '<p class="muted">這一週沒有實習中的學生。</p>';
+  S.homeBy = by;
+  $('hosp-list').classList.add('hidden');
+}
+$('qdate').addEventListener('change', renderHome);
+$('kpis').addEventListener('click', e => { const b = e.target.closest('.kpi'); if (b) location.hash = b.dataset.href; });
+$('hosp').addEventListener('click', e => {
+  const c = e.target.closest('[data-h]'); if (!c) return;
+  const code = c.dataset.h, list = S.homeBy[code].slice().sort((a,b) => a.st.identity.localeCompare(b.st.identity) || a.st.student_id.localeCompare(b.st.student_id));
+  $('hosp-list').innerHTML = `<h3 style="margin:0 0 8px">${esc(S.hosp[code].full_name || code)}：${list.length} 人</h3><div class="scroll"><table><thead><tr><th>學號</th><th>姓名</th><th>身分別</th><th>科別</th><th>公務機</th></tr></thead><tbody>${
+    list.map(({st,c}) => `<tr class="click" data-s="${esc(st.student_id)}"><td>${esc(st.student_id)}</td><td>${esc(st.name)}</td><td>${esc(st.identity)}</td><td>${esc(c.dlabel)}</td><td>${esc(st.official_phone || '—')}</td></tr>`).join('')}</tbody></table></div>`;
+  $('hosp-list').classList.remove('hidden');
+  $('hosp-list').scrollIntoView({behavior:'smooth', block:'start'});
+});
+document.addEventListener('click', e => { const r = e.target.closest('tr[data-s]'); if (r) location.hash = 'student-' + r.dataset.s; });
+
+function fillFilters() {
+  const opt = (sel, vals) => sel.insertAdjacentHTML('beforeend', vals.map(v => `<option>${esc(v)}</option>`).join(''));
+  opt($('s-hosp'), Object.values(S.hosp).map(h => h.code));
+  opt($('s-id'), IDS);
+  opt($('s-status'), [...new Set(S.students.map(s => s.status))]);
+  for (const id of ['s-q','s-hosp','s-id','s-status','s-chk']) $(id).addEventListener('input', renderStudents);
+}
+function renderStudents() {
+  show('students');
+  const wk = weekOf(todayStr());
+  const q = $('s-q').value.trim(), fh = $('s-hosp').value, fi = $('s-id').value, fs = $('s-status').value, fc = $('s-chk').value;
+  const rows = S.students.map(st => ({st, c: cell((S.sched[st.student_id] || {})[wk]), k: check(st)}))
+    .filter(({st,c,k}) => (!q || st.name.includes(q) || st.student_id.includes(q)) && (!fh || c.hosp === fh) && (!fi || st.identity === fi) && (!fs || st.status === fs) && (!fc || k.state === fc));
+  $('st-count').textContent = `${rows.length} / ${S.students.length} 人`;
+  $('st-table').innerHTML = `<thead><tr><th>學號</th><th>姓名</th><th>期班</th><th>身分別</th><th>狀態</th><th>本週位置</th><th>國考</th><th>公務機</th><th>必修檢核</th></tr></thead><tbody>${
+    rows.map(({st,c,k}) => `<tr class="click" data-s="${esc(st.student_id)}"><td>${esc(st.student_id)}</td><td>${esc(st.name)}</td><td>${esc(st.cohort)}</td><td>${esc(st.identity)}</td><td>${esc(st.status)}</td><td>${c.ext ? '<span class="tag ext">外院</span> ' : ''}${esc(c.label)}</td><td>${exam(st)}</td><td>${esc(st.official_phone || '—')}</td><td>${chkTag(k)}</td></tr>`).join('')}</tbody>`;
+}
+
+function renderStudent(id) {
+  show('student');
+  $('st-back').classList.toggle('hidden', !S.admin);
+  const st = S.students.find(s => s.student_id === id);
+  if (!st) { $('st-body').innerHTML = '<p>找不到這位學生。</p>'; return; }
+  const sc = S.sched[id] || {}, nowWk = weekOf(todayStr()), k = check(st), cur = cell(sc[nowWk]);
+  const sems = ['六上','六下'].map(sem => {
+    const d = k.detail.find(x => x.sem === sem);
+    const req = (S.rules.req_weeks || {})[sem] || {};
+    const counts = d ? Object.entries(d.cnt).map(([cat,n]) => `<span class="tag" style="border-left:6px solid ${CAT_COL[cat]}">${cat} ${n}${req[cat] ? ' / ' + req[cat] : ''} 週</span>`).join('') + (d.ext ? `<span class="tag ext">外院 ${d.ext} 週${d.lt ? '（長期外放）' : ''}</span>` : '') : '';
+    const grid = S.weeks.filter(w => w.semester === sem).map(w => {
+      const c = cell(sc[w.week_no]);
+      return `<div class="wk ${w.week_no === nowWk ? 'now' : ''}" style="background:${c.col}" title="${esc(w.start_date)} – ${esc(w.end_date)}"><small>W${w.week_no}｜${w.start_date.slice(5).replace('-','/')}</small>${esc(c.label)}</div>`;
+    }).join('');
+    return `<section class="sem"><h3 style="margin:0">${sem}</h3><div class="chk">${counts}</div><div class="grid">${grid}</div></section>`;
+  }).join('');
+  $('st-body').innerHTML = `<h2>${esc(st.name)} <span class="muted" style="font-size:18px">${esc(st.student_id)}</span></h2>
+  <div class="info">
+    <div><span>本週位置</span>${cur.ext ? '<span class="tag ext">外院</span> ' : ''}${esc(cur.label)}</div>
+    <div><span>就學狀態</span>${esc(st.status)}</div>
+    <div><span>身分別／期班</span>${esc(st.identity)}／${esc(st.cohort)}</div>
+    <div><span>國考</span>${exam(st)}</div>
+    <div><span>公務機</span>${esc(st.official_phone || '—')}</div>
+    <div><span>必修檢核</span>${chkTag(k)}</div>
+  </div>
+  ${st.note ? `<p class="muted">備註：${esc(st.note)}</p>` : ''}
+  <div class="legend">${Object.entries({'內科':CAT_COL['內科'],'外科':CAT_COL['外科'],'婦兒':CAT_COL['婦兒'],'急重':CAT_COL['急重'],'自選':CAT_COL['自選'],'外院':'var(--c-ext)','標記／未排':'var(--c-mk)'}).map(([n,c]) => `<span><i class="dot" style="background:${c}"></i>${n}</span>`).join('')}</div>
+  ${sems}`;
+  window.scrollTo(0, 0);
+}
+$('st-back').addEventListener('click', () => { location.hash = 'students'; });
+
+function renderTodos() {
+  show('todos');
+  const f = $('t-f').value;
+  const name = id => (S.students.find(s => s.student_id === id) || {}).name || '';
+  const rows = S.todos.filter(t => f === 'all' || !t.done).sort((a,b) => (a.done - b.done) || String(a.todo_no).localeCompare(String(b.todo_no)));
+  $('t-table').innerHTML = `<thead><tr><th>完成</th><th>編號</th><th>學生</th><th>類別</th><th>對象</th><th>事項</th><th>完成日期</th></tr></thead><tbody>${
+    rows.map(t => `<tr class="${t.done ? 'done' : ''}"><td><input type="checkbox" data-t="${t.id}" ${t.done ? 'checked' : ''} aria-label="完成 ${esc(t.todo_no)}"></td><td>${esc(t.todo_no)}<br><span class="muted">${esc(t.change_no)}</span></td><td>${esc(name(t.student_id))}</td><td>${esc(t.category)}</td><td>${esc(t.target)}</td><td>${esc(t.item)}</td><td>${t.done_at ? esc(t.done_at.slice(0,10)) : ''}</td></tr>`).join('') || '<tr><td colspan="7">沒有待辦。</td></tr>'}</tbody>`;
+}
+$('t-f').addEventListener('change', renderTodos);
+$('t-table').addEventListener('change', async e => {
+  const cb = e.target.closest('input[data-t]'); if (!cb) return;
+  const t = S.todos.find(x => x.id == cb.dataset.t);
+  const patch = {done: cb.checked, done_at: cb.checked ? new Date().toISOString() : null, handler: cb.checked ? $('who').textContent : null};
+  const {error} = await sb.from('todos').update(patch).eq('id', t.id);
+  if (error) { cb.checked = !cb.checked; msg('儲存失敗：' + error.message); return; }
+  Object.assign(t, patch); renderTodos();
+});
+
+start();
+}
+</script>
+</body>
+</html>
