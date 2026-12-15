@@ -47,6 +47,7 @@ header button{background:transparent;color:#fff;border-color:rgba(255,255,255,.5
     <a href="#todos" data-v="todos">待辦</a>
     <a href="#import" data-v="import">課表匯入</a>
     <a href="#changes" data-v="changes">異動紀錄</a>
+    <a href="#grades" data-v="grades">成績</a>
   </nav>
   <span class="who" id="who"></span>
   <button id="logout" class="hidden">登出</button>
@@ -167,6 +168,17 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--acc2)}
 <main id="v-changes" class="wrap hidden">
   <div class="top"><h2>異動紀錄</h2><span class="muted" id="ch-count"></span></div>
   <div class="scroll card" style="padding:0;margin-top:12px"><table id="ch-table" class="diff"></table></div>
+</main>
+
+<main id="v-grades" class="wrap hidden">
+  <div class="top"><h2>成績</h2>
+    <label class="muted">學年度 <input id="g-year" size="4" style="width:80px"></label>
+    <label class="muted">學期 <select id="g-sem"><option>六上</option><option>六下</option></select></label></div>
+  <label class="drop" style="margin-top:12px"><b>匯入成績彙整表</b>
+    <span class="muted">第一個工作表需有：學號或姓名、實習醫院、實習科部、實習期間、等第。匯入會取代上方所選學期的成績。</span>
+    <input type="file" id="g-file" accept=".xlsx,.xls,.csv"></label>
+  <div id="g-prev"></div>
+  <div id="g-body" style="margin-top:16px"></div>
 </main>
 
 <style>
@@ -316,7 +328,7 @@ const exam = s => s.exam_result === '通過' ? `通過（${esc(s.exam_session)}�
 
 // ---------- views ----------
 function show(v) {
-  for (const id of ['login','v-home','v-students','v-student','v-todos','v-import','v-changes']) $(id).classList.add('hidden');
+  for (const id of ['login','v-home','v-students','v-student','v-todos','v-import','v-changes','v-grades']) $(id).classList.add('hidden');
   if (v === 'login') $('login').classList.remove('hidden');
   else if (v !== 'none') $('v-' + v).classList.remove('hidden');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v || (v === 'student' && a.dataset.v === 'students')));
@@ -329,6 +341,7 @@ function route() {
   if (h === 'todos') return renderTodos();
   if (h === 'import') return renderImport();
   if (h === 'changes') return renderChanges();
+  if (h === 'grades') return renderGrades();
   renderHome();
 }
 window.addEventListener('hashchange', () => { if (S.weeks.length) route(); });
@@ -426,6 +439,7 @@ function renderStudent(id) {
   ${sems}
   ${S.admin ? editPanel(st) : ''}`;
   if (S.admin) bindEdit(st);
+  studentGrades(st.student_id).then(h => { if (h && location.hash.slice(8) === st.student_id || (!S.admin && h)) $('st-body').insertAdjacentHTML('beforeend', h); });
   window.scrollTo(0, 0);
 }
 $('st-back').addEventListener('click', () => { location.hash = 'students'; });
@@ -713,6 +727,227 @@ function renderChanges() {
   $('ch-count').textContent = `${rows.length} 筆`;
   $('ch-table').innerHTML = `<thead><tr><th>編號</th><th>日期</th><th>學生</th><th>類型</th><th>原本</th><th>改為</th><th>說明</th><th>來源</th></tr></thead><tbody>${
     rows.map(c => `<tr class="click" data-s="${esc(c.student_id)}"><td>${esc(c.change_no)}</td><td>${esc((c.created_at || '').slice(0, 10))}</td><td>${esc(name(c.student_id))}<br><span class="muted">${esc(c.student_id)}</span></td><td>${esc(c.change_type)}</td><td>${esc(c.old_value)}</td><td>${esc(c.new_value)}</td><td>${esc(c.note)}</td><td>${esc(c.source)}<br><span class="muted">${esc(c.status)}</span></td></tr>`).join('') || '<tr><td colspan="8">尚無異動。</td></tr>'}</tbody>`;
+}
+
+// ================= 第四階段：成績匯入、等第分布、學期平均 =================
+const CORE = ['內科', '外科', '婦兒', '急重'];
+const r3 = x => Math.round(x * 1000) / 1000;
+let GR = {rows: null, term: null, preview: null, scale: null, aliases: null};
+
+async function loadGradeRef() {
+  if (!GR.scale) { const g = await all('grade_scale', '*'); GR.scale = {}; g.forEach(x => GR.scale[x.grade] = x); }
+  GR.aliases = await all('dept_aliases', '*');
+}
+function catOf(raw, hosp) {
+  const t = String(raw || '').trim();
+  const hit = GR.aliases.find(a => a.raw_name === t && a.hospital_code === hosp) || GR.aliases.find(a => a.raw_name === t && !a.hospital_code);
+  if (hit) return hit.category;
+  if (S.dept[t]) return S.dept[t].category === '待排科' ? null : S.dept[t].category;
+  return null;
+}
+function hospOf(raw) {
+  const t = String(raw || '').trim();
+  if (S.hosp[t]) return t;
+  const h = Object.values(S.hosp).find(h => h.full_name === t || (h.full_name || '').includes(t) && t.length >= 2);
+  return h ? h.code : null;
+}
+const groupOf = r => r.hospital_code ? S.hosp[r.hospital_code].hospital_group : (r.hospital_raw || '未知');
+
+// 期間 → [起日, 迄日]；支援 2025/11/24~2025/12/07、114.12.08-114.12.21 等
+function parsePeriod(v) {
+  if (v instanceof Date) return null;
+  const ds = String(v ?? '').match(/\d{2,4}[./-]\d{1,2}[./-]\d{1,2}/g);
+  if (!ds || ds.length < 2) return null;
+  const f = s => { let [y, m, d] = s.split(/[./-]/).map(Number); if (y < 1000) y += 1911; return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; };
+  const a = f(ds[0]), b = f(ds[1]);
+  return isNaN(Date.parse(a)) || isNaN(Date.parse(b)) || a > b ? null : [a, b];
+}
+// 週數 = 實際天數（扣除不計週數區間）÷ 7
+function weeksOf(a, b) {
+  const day = s => Date.parse(s) / 864e5;
+  let days = day(b) - day(a) + 1;
+  for (const [x, y] of (S.rules.non_counting_ranges || [])) days -= Math.max(0, Math.min(day(b), day(y)) - Math.max(day(a), day(x)) + 1);
+  return Math.max(0, days) / 7;
+}
+
+// ---------- 計算（邏輯同「實習成績計算(114-2)」） ----------
+function wavg(rs) { const w = rs.reduce((n, r) => n + +r.weeks, 0); return w ? r3(rs.reduce((n, r) => n + r.score * r.weeks, 0) / w) : null; }
+function computeStudent(rs) {
+  const picks = S.rules.grade_picks || {'內科': 2, '外科': 2, '婦兒': 1, '急重': 1};
+  const fails = rs.filter(r => GR.scale[r.grade] && GR.scale[r.grade].is_fail).map(r => `${r.hospital_raw}${r.dept_raw}`);
+  const byG = {}; rs.forEach(r => byG[groupOf(r)] = (byG[groupOf(r)] || 0) + +r.weeks);
+  const main = Object.entries(byG).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+  const base = {main, fails};
+  if (rs.some(r => r.grade === '-' || r.score == null)) return {...base, state: '成績不完整', reason: rs.filter(r => r.grade === '-' || r.score == null).map(r => r.dept_raw).join('、')};
+  if (rs.some(r => !r.category)) return {...base, state: '待歸類', reason: rs.filter(r => !r.category).map(r => r.dept_raw).join('、')};
+  const inG = rs.filter(r => groupOf(r) === main);
+  const missing = CORE.filter(c => !inG.some(r => r.category === c));
+  if (missing.length) return {...base, state: '無法計算', reason: `${main} 缺少 ${missing.join('、')}`};
+  const used = new Set(), avg = {};
+  for (const c of CORE) {
+    const top = inG.filter(r => r.category === c).sort((a, b) => b.score - a.score).slice(0, picks[c] || 1);
+    top.forEach(r => used.add(r)); avg[c] = wavg(top);
+  }
+  avg['自選'] = wavg(rs.filter(r => !used.has(r)));
+  return {...base, state: fails.length ? '需重修' : '完成', avg, total: wavg(rs)};
+}
+function computeAll(rows) {
+  const by = {}; rows.forEach(r => (by[r.student_id] ||= []).push(r));
+  return Object.entries(by).map(([sid, rs]) => ({sid, name: (S.students.find(s => s.student_id === sid) || {}).name || rs[0].student_name, rs, ...computeStudent(rs)}));
+}
+
+// ---------- 畫面 ----------
+async function renderGrades() {
+  show('grades');
+  if (!GR.scale) { msg('載入成績資料中…'); await loadGradeRef(); msg(''); }
+  if (!$('g-year').value) $('g-year').value = YEAR();
+  await loadTerm();
+}
+async function loadTerm() {
+  const yr = $('g-year').value.trim(), sem = $('g-sem').value;
+  const {data, error} = await sb.from('grades').select('*').eq('academic_year', yr).eq('semester', sem).range(0, 9999);
+  if (error) { msg('讀取成績失敗：' + error.message); return; }
+  GR.rows = data; GR.term = {yr, sem};
+  drawTerm();
+}
+function drawTerm() {
+  const rows = GR.rows || [];
+  if (!rows.length) { $('g-body').innerHTML = `<p class="note">${esc(GR.term.yr)} 學年度 ${esc(GR.term.sem)} 尚未匯入成績。請在上方選擇成績彙整表。</p>`; return; }
+  const res = computeAll(rows).sort((a, b) => a.sid.localeCompare(b.sid));
+  const released = rows.every(r => r.released);
+  const cnt = s => res.filter(r => r.state === s).length;
+  const grades = Object.keys(GR.scale).sort((a, b) => GR.scale[b].score - GR.scale[a].score);
+  const gc = {'A++': '#00875a', 'A+': '#2e9e6e', 'A': '#5fb88a', 'A-': '#9fd3b5', 'B': '#f2c14e', 'C': '#e8833a', 'D': '#c0392b', '-': '#9aa3a0'};
+  const cat = $('g-cat') ? $('g-cat').value : '';
+  const dist = {}; rows.filter(r => !cat || r.category === cat).forEach(r => { const h = r.hospital_code || r.hospital_raw || '未知'; (dist[h] ||= {})[r.grade] = ((dist[h] || {})[r.grade] || 0) + 1; });
+  const hs = Object.keys(dist).sort((a, b) => ((S.hosp[a] || {}).sort_order ?? 99) - ((S.hosp[b] || {}).sort_order ?? 99));
+  const allG = [...grades, '-'];
+  const distRows = hs.map(h => {
+    const d = dist[h], n = Object.values(d).reduce((x, y) => x + y, 0);
+    const top = ((d['A++'] || 0) + (d['A+'] || 0)) / n;
+    return `<tr><td>${esc((S.hosp[h] || {}).full_name || h)}</td><td>${n}</td><td style="min-width:220px"><div class="bar" style="height:14px">${allG.map(g => d[g] ? `<i title="${g}：${d[g]}" style="width:${d[g] / n * 100}%;background:${gc[g] || '#999'}"></i>` : '').join('')}</div></td>${allG.map(g => `<td>${d[g] || ''}</td>`).join('')}<td>${Math.round(top * 100)}%</td></tr>`;
+  }).join('');
+  const f = x => x == null ? '—' : x.toFixed(3);
+  const stTag = s => `<span class="tag ${s === '完成' ? '' : s === '需重修' ? 'bad' : 'warn'}">${esc(s)}</span>`;
+  $('g-body').innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><span class="muted">學生</span><b>${res.length}</b></div>
+      <div class="kpi"><span class="muted">完成計算</span><b>${cnt('完成')}</b></div>
+      <div class="kpi ${cnt('需重修') ? 'alert' : ''}"><span class="muted">需重修（有 D）</span><b>${cnt('需重修')}</b></div>
+      <div class="kpi ${cnt('成績不完整') + cnt('無法計算') + cnt('待歸類') ? 'alert' : ''}"><span class="muted">不完整／無法計算</span><b>${cnt('成績不完整') + cnt('無法計算') + cnt('待歸類')}</b></div>
+    </div>
+    <div class="bar-actions"><b>各院等第分布（人次）</b>
+      <select id="g-cat"><option value="">全部類別</option>${[...CORE, '自選'].map(c => `<option ${c === cat ? 'selected' : ''}>${c}</option>`).join('')}</select>
+      <span class="legend">${allG.map(g => `<span><i class="dot" style="background:${gc[g]}"></i>${g}</span>`).join('')}</span></div>
+    <div class="scroll card" style="padding:0"><table><thead><tr><th>醫院</th><th>人次</th><th>分布</th>${allG.map(g => `<th>${g}</th>`).join('')}<th>A+ 以上</th></tr></thead><tbody>${distRows}</tbody></table></div>
+    <div class="bar-actions" style="margin-top:20px"><b>學期平均成績</b>
+      <button type="button" id="g-xlsx">下載 Excel</button>
+      <button type="button" id="g-release" class="${released ? '' : 'pri'}">${released ? '收回學生查看' : '開放學生查看'}</button>
+      <span class="muted">${released ? '學生目前可以看到這學期的成績。' : '學生目前看不到這學期的成績。'}</span></div>
+    <div class="scroll card" style="padding:0"><table><thead><tr><th>學號</th><th>姓名</th><th>最久醫院</th>${CORE.map(c => `<th>${c}</th>`).join('')}<th>自選</th><th>學期總成績</th><th>狀態</th></tr></thead><tbody>${
+      res.map(r => `<tr class="click" data-s="${esc(r.sid)}"><td>${esc(r.sid)}</td><td>${esc(r.name)}</td><td>${esc(r.main)}</td>${r.avg ? [...CORE, '自選'].map(c => `<td>${f(r.avg[c])}</td>`).join('') + `<td><b>${f(r.total)}</b></td>` : `<td colspan="6" class="muted">${esc(r.reason)}</td>`}<td>${stTag(r.state)}${r.fails.length ? `<br><span class="muted">${esc(r.fails.join('、'))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  GR.res = res;
+}
+$('g-year').addEventListener('change', loadTerm);
+$('g-sem').addEventListener('change', loadTerm);
+$('g-body').addEventListener('change', e => { if (e.target.id === 'g-cat') drawTerm(); });
+$('g-body').addEventListener('click', async e => {
+  if (e.target.id === 'g-xlsx') {
+    const f = x => x == null ? '' : x;
+    const rows = GR.res.map(r => ({學號: r.sid, 姓名: r.name, 最久醫院: r.main, 內科平均: f(r.avg && r.avg['內科']), 外科平均: f(r.avg && r.avg['外科']), 婦兒平均: f(r.avg && r.avg['婦兒']), 急重平均: f(r.avg && r.avg['急重']), 自選科平均: f(r.avg && r.avg['自選']), 學期總成績: f(r.total), 狀態: r.state, 說明: r.reason || r.fails.join('、')}));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), '學期成績');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(GR.rows.map(r => ({學號: r.student_id, 姓名: r.student_name, 醫院: r.hospital_raw, 科部: r.dept_raw, 類別: r.category, 起日: r.period_start, 迄日: r.period_end, 週數: r3(+r.weeks), 等第: r.grade, 分數: r.score}))), '成績明細');
+    XLSX.writeFile(wb, `實習成績_${GR.term.yr}_${GR.term.sem}.xlsx`);
+  }
+  if (e.target.id === 'g-release') {
+    const to = !GR.rows.every(r => r.released);
+    const {error} = await sb.from('grades').update({released: to}).eq('academic_year', GR.term.yr).eq('semester', GR.term.sem);
+    if (error) { msg('更新失敗：' + error.message); return; }
+    GR.rows.forEach(r => r.released = to); drawTerm(); msg(to ? '已開放學生查看。' : '已收回。');
+  }
+});
+
+// ---------- 匯入 ----------
+$('g-file').addEventListener('change', async e => {
+  const file = e.target.files[0]; if (!file) return;
+  $('g-prev').innerHTML = '<p class="muted">讀取中…</p>';
+  try {
+    if (!GR.scale) await loadGradeRef();
+    const wb = XLSX.read(await file.arrayBuffer(), {type: 'array', cellDates: false});
+    const g = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: false, defval: null});
+    const hi = g.findIndex(r => (r || []).some(v => /等第/.test(v || '')));
+    if (hi < 0) { $('g-prev').innerHTML = '<p class="note warn">找不到「等第」欄，請確認第一個工作表是成績彙整表。</p>'; return; }
+    const H = g[hi].map(v => String(v || '').trim());
+    const col = re => H.findIndex(h => re.test(h));
+    const c = {id: col(/學號/), name: col(/姓名/), hosp: col(/醫院/), dept: col(/科/), period: col(/期間|日期/), grade: col(/等第/)};
+    if (c.hosp < 0 || c.dept < 0 || c.period < 0 || (c.id < 0 && c.name < 0)) { $('g-prev').innerHTML = `<p class="note warn">缺少必要欄位。需要：學號或姓名、醫院、科部、期間、等第。讀到的欄位：${esc(H.filter(Boolean).join('、'))}</p>`; return; }
+    const byName = {}; S.students.forEach(s => byName[s.name] = s.student_id);
+    const out = [], issues = {student: [], period: [], grade: []};
+    for (const r of g.slice(hi + 1)) {
+      if (!r || r.every(v => v == null || v === '')) continue;
+      const idv = c.id >= 0 ? String(r[c.id] ?? '').replace(/\.0$/, '').trim() : '';
+      const nm = c.name >= 0 ? String(r[c.name] ?? '').trim() : '';
+      const sid = /^\d{9}$/.test(idv) ? idv : byName[nm];
+      if (!sid) { issues.student.push(nm || idv); continue; }
+      const hr = String(r[c.hosp] ?? '').trim(), dr = String(r[c.dept] ?? '').trim(), gr = String(r[c.grade] ?? '').trim();
+      const pd = parsePeriod(r[c.period]);
+      if (!pd) { issues.period.push(`${nm || sid} ${dr}「${r[c.period] ?? ''}」`); continue; }
+      if (gr !== '-' && !GR.scale[gr]) { issues.grade.push(`${nm || sid} ${dr}「${gr}」`); continue; }
+      const hc = hospOf(hr);
+      out.push({student_id: sid, student_name: nm || null, hospital_code: hc, hospital_raw: hr, dept_raw: dr, category: catOf(dr, hc),
+        period_start: pd[0], period_end: pd[1], weeks: r3(weeksOf(pd[0], pd[1])), grade: gr, score: gr === '-' ? null : GR.scale[gr].score});
+    }
+    GR.preview = {file: file.name, rows: out, issues};
+    drawPreview();
+  } catch (err) { $('g-prev').innerHTML = `<p class="note warn">讀取失敗：${esc(err.message)}</p>`; }
+});
+function drawPreview() {
+  const P = GR.preview, unk = [...new Set(P.rows.filter(r => !r.category).map(r => r.dept_raw))];
+  const unkH = [...new Set(P.rows.filter(r => !r.hospital_code).map(r => r.hospital_raw))];
+  const list = (t, a) => a.length ? `<div class="note warn"><b>${t}（${a.length}）已略過：</b>${esc(a.slice(0, 40).join('、'))}${a.length > 40 ? '…' : ''}</div>` : '';
+  $('g-prev').innerHTML = `
+    <p class="note">讀到 ${P.rows.length} 筆成績、${new Set(P.rows.map(r => r.student_id)).size} 位學生。匯入後會<b>取代</b> ${esc($('g-year').value)} 學年度 ${esc($('g-sem').value)} 原有的成績。</p>
+    ${list('對不到學生', P.issues.student)}${list('期間無法判讀', P.issues.period)}${list('等第不在等第表', P.issues.grade)}
+    ${unkH.length ? `<div class="note">這些醫院名稱不在醫院清單，會以原名稱分組計算：${esc(unkH.join('、'))}</div>` : ''}
+    ${unk.length ? `<div class="note warn"><b>${unk.length} 個科部名稱還沒歸類，請選擇類別</b>（會存入科名對照表，下次自動套用）：
+      <div class="scroll"><table><tbody>${unk.map((u, i) => `<tr><td>${esc(u)}</td><td><select data-u="${i}"><option value="">請選擇</option>${[...CORE, '自選'].map(c => `<option>${c}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+      <button type="button" id="g-alias">儲存歸類</button></div>` : ''}
+    <div class="bar-actions"><button type="button" class="pri" id="g-import" ${unk.length ? 'disabled' : ''}>匯入這份成績</button>${unk.length ? '<span class="muted">請先完成科部歸類</span>' : ''}</div>`;
+  GR.unk = unk;
+}
+$('g-prev').addEventListener('click', async e => {
+  if (e.target.id === 'g-alias') {
+    const picks = [...document.querySelectorAll('#g-prev select[data-u]')].map(s => [GR.unk[s.dataset.u], s.value]).filter(x => x[1]);
+    if (!picks.length) return;
+    const {error} = await sb.from('dept_aliases').insert(picks.map(([raw, cat]) => ({raw_name: raw, category: cat, note: '成績匯入時歸類'})));
+    if (error) { msg('儲存失敗：' + error.message); return; }
+    await loadGradeRef();
+    GR.preview.rows.forEach(r => { if (!r.category) r.category = catOf(r.dept_raw, r.hospital_code); });
+    drawPreview(); msg('已儲存科部歸類。');
+  }
+  if (e.target.id === 'g-import') {
+    e.target.disabled = true; e.target.textContent = '匯入中…';
+    const p = {academic_year: $('g-year').value.trim(), semester: $('g-sem').value, filename: GR.preview.file, by: $('who').textContent,
+      summary: {rows: GR.preview.rows.length}, rows: GR.preview.rows};
+    const {data, error} = await sb.rpc('import_grades', {p});
+    if (error) { e.target.disabled = false; e.target.textContent = '匯入這份成績'; msg('匯入失敗，原有成績未變動：' + error.message); return; }
+    $('g-prev').innerHTML = `<p class="note">已匯入 ${data.rows} 筆成績。</p>`; $('g-file').value = '';
+    await loadTerm();
+  }
+});
+
+// ---------- 學生自己的成績（只顯示已開放的學期） ----------
+async function studentGrades(sid) {
+  const {data} = await sb.from('grades').select('*').eq('student_id', sid).eq('released', true).range(0, 999);
+  if (!data || !data.length) return '';
+  if (!GR.scale) await loadGradeRef();
+  const terms = {}; data.forEach(r => (terms[`${r.academic_year} ${r.semester}`] ||= []).push(r));
+  const f = x => x == null ? '—' : x.toFixed(3);
+  return `<section class="card edit"><h3 style="margin:0">實習成績</h3>${Object.entries(terms).map(([t, rs]) => {
+    const c = computeStudent(rs);
+    return `<div><b>${esc(t)}</b>　${c.avg ? `學期總成績 <b>${f(c.total)}</b>　` + [...CORE, '自選'].map(k => `${k} ${f(c.avg[k])}`).join('　') : esc(c.state + '：' + (c.reason || ''))}
+      <div class="scroll"><table><thead><tr><th>醫院</th><th>科部</th><th>期間</th><th>等第</th></tr></thead><tbody>${rs.map(r => `<tr><td>${esc(r.hospital_raw)}</td><td>${esc(r.dept_raw)}</td><td>${esc(r.period_start)}～${esc(r.period_end)}</td><td>${esc(r.grade)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  }).join('')}</section>`;
 }
 
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.weeks.length) start(); });
