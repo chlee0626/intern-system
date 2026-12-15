@@ -45,6 +45,8 @@ header button{background:transparent;color:#fff;border-color:rgba(255,255,255,.5
     <a href="#home" data-v="home">本週總覽</a>
     <a href="#students" data-v="students">學生</a>
     <a href="#todos" data-v="todos">待辦</a>
+    <a href="#import" data-v="import">課表匯入</a>
+    <a href="#changes" data-v="changes">異動紀錄</a>
   </nav>
   <span class="who" id="who"></span>
   <button id="logout" class="hidden">登出</button>
@@ -58,14 +60,15 @@ header button{background:transparent;color:#fff;border-color:rgba(255,255,255,.5
 </style>
 <main id="login" class="card hidden">
   <h2>登入</h2>
-  <p class="muted">輸入學校信箱，系統會寄 6 位數驗證碼給你。</p>
+  <p class="muted">輸入學校信箱，系統會寄一封登入信給你，點信中的連結即可登入。</p>
   <form id="f-email">
     <label for="email">學校信箱</label>
     <input id="email" type="email" required autocomplete="email" placeholder="學號@mail.ndmutsgh.edu.tw">
     <button class="pri" type="submit">寄驗證碼</button>
   </form>
   <form id="f-code" class="hidden">
-    <label for="code">驗證碼</label>
+    <p class="muted" style="margin:0">登入信已寄出，請到信箱點「Log In」連結（請用這台電腦的瀏覽器開啟）。若信中附有驗證碼，也可以在下方輸入。</p>
+    <label for="code">驗證碼（選填）</label>
     <input id="code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6,8}">
     <button class="pri" type="submit">登入</button>
     <button type="button" id="back">改用其他信箱</button>
@@ -145,8 +148,36 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--acc2)}
   <div class="scroll card todo" style="padding:0;margin-top:12px"><table id="t-table"></table></div>
 </main>
 
+<style>
+.drop{border:2px dashed var(--line);border-radius:12px;padding:20px;background:var(--card);display:grid;gap:8px}
+.note{background:var(--acc2);border-radius:10px;padding:10px 14px;font-size:14px}
+.note.warn{background:#ffedd5;color:#7c2d12}
+.diff td{white-space:normal;vertical-align:top}
+.diff td.old{color:var(--mute);text-decoration:line-through}
+.todo-mini{font-size:13px;color:var(--mute);margin:0;padding-left:18px}
+.bar-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+</style>
+<main id="v-import" class="wrap hidden">
+  <div class="top"><h2>課表匯入</h2></div>
+  <p class="muted">上傳教學室課表或 v3 總表（.xlsx）。系統會逐週比對現有課表，列出差異，勾選後才會寫入；換院會自動產生待辦。</p>
+  <label class="drop"><b>選擇課表檔案</b><input type="file" id="imp-file" accept=".xlsx,.xls"><span class="muted" id="imp-info"></span></label>
+  <div id="imp-result"></div>
+</main>
+
+<main id="v-changes" class="wrap hidden">
+  <div class="top"><h2>異動紀錄</h2><span class="muted" id="ch-count"></span></div>
+  <div class="scroll card" style="padding:0;margin-top:12px"><table id="ch-table" class="diff"></table></div>
+</main>
+
+<style>
+.edit{margin-top:20px;display:grid;gap:12px}
+.edit .row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.edit label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+</style>
+
 <p class="wrap muted" id="status"></p>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 <script>
 {
@@ -183,7 +214,7 @@ let pendingEmail = '';
 $('f-email').addEventListener('submit', async e => {
   e.preventDefault(); $('lerr').textContent = '';
   pendingEmail = $('email').value.trim().toLowerCase();
-  const {error} = await sb.auth.signInWithOtp({email: pendingEmail, options:{shouldCreateUser:true}});
+  const {error} = await sb.auth.signInWithOtp({email: pendingEmail, options:{shouldCreateUser:true, emailRedirectTo: location.origin + location.pathname}});
   if (error) { $('lerr').textContent = '寄送失敗：' + error.message; return; }
   $('f-email').classList.add('hidden'); $('f-code').classList.remove('hidden'); $('code').focus();
   $('lerr').textContent = '';
@@ -201,6 +232,7 @@ $('logout').addEventListener('click', async () => { await sb.auth.signOut(); loc
 async function start() {
   const {data:{session}} = await sb.auth.getSession();
   if (!session) { show('login'); return; }
+  if (/access_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname);
   $('who').textContent = session.user.email;
   $('logout').classList.remove('hidden');
   msg('載入資料中…');
@@ -221,7 +253,7 @@ async function start() {
     S.students = students;
     S.sched = {};
     sched.forEach(r => (S.sched[r.student_id] ||= {})[r.week_no] = r);
-    if (S.admin) S.todos = await all('todos','*',['created_at']);
+    if (S.admin) { S.todos = await all('todos','*',['created_at']); S.changes = await all('change_log','*',['id']); }
     msg('');
   } catch (err) { msg('讀取失敗：' + err.message); return; }
 
@@ -284,7 +316,7 @@ const exam = s => s.exam_result === '通過' ? `通過（${esc(s.exam_session)}�
 
 // ---------- views ----------
 function show(v) {
-  for (const id of ['login','v-home','v-students','v-student','v-todos']) $(id).classList.add('hidden');
+  for (const id of ['login','v-home','v-students','v-student','v-todos','v-import','v-changes']) $(id).classList.add('hidden');
   if (v === 'login') $('login').classList.remove('hidden');
   else if (v !== 'none') $('v-' + v).classList.remove('hidden');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v || (v === 'student' && a.dataset.v === 'students')));
@@ -295,6 +327,8 @@ function route() {
   if (!S.admin) return renderStudent(S.me);
   if (h === 'students') return renderStudents();
   if (h === 'todos') return renderTodos();
+  if (h === 'import') return renderImport();
+  if (h === 'changes') return renderChanges();
   renderHome();
 }
 window.addEventListener('hashchange', () => { if (S.weeks.length) route(); });
@@ -389,7 +423,9 @@ function renderStudent(id) {
   </div>
   ${st.note ? `<p class="muted">備註：${esc(st.note)}</p>` : ''}
   <div class="legend">${Object.entries({'內科':CAT_COL['內科'],'外科':CAT_COL['外科'],'婦兒':CAT_COL['婦兒'],'急重':CAT_COL['急重'],'自選':CAT_COL['自選'],'外院':'var(--c-ext)','標記／未排':'var(--c-mk)'}).map(([n,c]) => `<span><i class="dot" style="background:${c}"></i>${n}</span>`).join('')}</div>
-  ${sems}`;
+  ${sems}
+  ${S.admin ? editPanel(st) : ''}`;
+  if (S.admin) bindEdit(st);
   window.scrollTo(0, 0);
 }
 $('st-back').addEventListener('click', () => { location.hash = 'students'; });
@@ -412,6 +448,275 @@ $('t-table').addEventListener('change', async e => {
   Object.assign(t, patch); renderTodos();
 });
 
+// ================= 第二階段：課表匯入、手動異動、異動紀錄 =================
+const YEAR = () => S.rules.current_academic_year || '115';
+const wkInfo = n => S.weeks.find(w => w.week_no === n);
+const mmdd = d => d.slice(5).replace('-', '/');
+const rangeText = (a, b) => { const x = wkInfo(a), y = wkInfo(b); return `W${a}–W${b}（${x ? mmdd(x.start_date) : ''}–${y ? mmdd(y.end_date) : ''}）`; };
+
+// 一格的內容 → 標準格式 {hospital, dept, raw, marker}；空白 → null；無法辨識 → {error}
+function parseCell(v) {
+  if (v === null || v === undefined) return null;
+  const t = String(v).trim();
+  if (!t) return null;
+  if (S.marker[t]) return {marker: t};
+  if (t === '出國') return {hospital: '出國', dept: '出國'};
+  if (t === '三總') return {hospital: '三總'};
+  if (S.hosp[t]) return {hospital: t};
+  if (S.dept[t]) return {hospital: '三總', dept: t};
+  const m = t.match(/^(.+?)\s*[-－–]\s*(.+)$/);
+  if (m && S.hosp[m[1]] && S.hosp[m[1]].is_external) return {hospital: m[1], raw: m[2]};
+  return {error: t};
+}
+const norm = r => r ? (r.marker_code ? {marker: r.marker_code} : {hospital: r.hospital_code, dept: r.dept_code || undefined, raw: r.dept_raw || undefined}) : null;
+const keyOf = c => c ? [c.hospital || '', c.dept || '', c.raw || '', c.marker || ''].join('|') : '';
+const labelOf = c => !c ? '空白' : c.marker ? c.marker : c.hospital === '出國' ? '出國' : c.hospital === '三總' ? (c.dept || '三總') : c.hospital + (c.raw ? '－' + c.raw : '');
+const isExt = c => !!(c && c.hospital && S.hosp[c.hospital] && S.hosp[c.hospital].is_external);
+const isTS = c => !!(c && c.hospital === '三總');
+function runs(cells) {
+  const out = []; for (const c of cells) { const l = labelOf(c); const last = out.at(-1); if (last && last[0] === l) last[1]++; else out.push([l, 1]); }
+  return out.map(([l, n]) => `${l}×${n}`).join('、');
+}
+
+// 依異動內容產生待辦（規則同規格書）
+function buildTodos(diffs) {
+  const a = diffs[0].week, b = diffs.at(-1).week, rg = rangeText(a, b);
+  const olds = diffs.map(d => d.old), news = diffs.map(d => d.new);
+  const realH = c => isExt(c) && c.hospital !== '出國';   // 出國不需通知或發文給「醫院」
+  const oldExt = [...new Set(olds.filter(realH).map(c => c.hospital))];
+  const newExt = [...new Set(news.filter(realH).map(c => c.hospital))];
+  const lost = oldExt.filter(h => !newExt.includes(h)), gained = newExt.filter(h => !oldExt.includes(h));
+  const newSum = runs(news), oldSum = runs(olds), todos = [];
+  for (const h of lost) todos.push({category: '通知', target: h, item: `原受訓醫院：該生 ${rg} 不再至貴院實習（改為 ${newSum}）`});
+  const involved = [...new Set([...lost, ...gained])];
+  if (involved.length) {
+    todos.push({category: '發文', target: involved.join('、'), item: `更換實習醫院發文：${rg}，${oldSum} → ${newSum}`});
+    todos.push({category: '實習費', target: involved.join('、'), item: `實習費重新計算（${involved.join('、')}）`});
+  }
+  const toTS = diffs.some(d => isExt(d.old) && isTS(d.new)), fromTS = diffs.some(d => isTS(d.old) && isExt(d.new));
+  if (toTS) for (const tg of ['教學部', '學生大隊']) todos.push({category: '通知', target: tg, item: `外院 → 三總：${rg}`});
+  if (fromTS) for (const tg of ['教學部', '學生大隊']) todos.push({category: '通知', target: tg, item: `三總 → 外院：${rg}`});
+  if (toTS || fromTS) todos.push({category: '伙食費', target: '學生大隊', item: `伙食費調整：${rg} ${toTS && !fromTS ? '用餐地點改為三總' : fromTS && !toTS ? '不在三總用餐' : '用餐地點有變動'}`});
+  return todos;
+}
+function buildPayloadStudent(sid, diffs, type, note, status) {
+  const o = {student_id: sid, type, note: note || null, week_from: diffs[0].week, week_to: diffs.at(-1).week,
+    old: `${rangeText(diffs[0].week, diffs.at(-1).week)}：${runs(diffs.map(d => d.old))}`, new: runs(diffs.map(d => d.new)),
+    cells: diffs.map(d => ({week: d.week, ...(d.new || {})})), todos: buildTodos(diffs)};
+  if (status) o.status = status;
+  return o;
+}
+function diffText(diffs) {   // 連續且內容相同的週合併：W27–W37 空白 → 長庚
+  const g = [];
+  for (const d of diffs) { const k = labelOf(d.old) + '→' + labelOf(d.new), last = g.at(-1);
+    if (last && last.k === k && d.week === last.b + 1) last.b = d.week; else g.push({k, a: d.week, b: d.week, o: labelOf(d.old), n: labelOf(d.new)}); }
+  return g.map(x => `${x.a === x.b ? 'W' + x.a : `W${x.a}–W${x.b}`}　${x.o} → ${x.n}`);
+}
+const autoType = diffs => diffs.some(d => (d.old && d.old.hospital) !== (d.new && d.new.hospital)) ? '更換醫院' : '換科';
+
+async function applyPayload(students, source, filename) {
+  const p = {academic_year: YEAR(), kind: '課表', filename, source, by: $('who').textContent,
+    summary: {students: students.length, weeks: students.reduce((n, s) => n + s.cells.length, 0)}, students};
+  const {data, error} = await sb.rpc('apply_changes', {p});
+  if (error) throw error;
+  await reload();
+  return data;
+}
+async function reload() {
+  msg('更新資料中…');
+  const [students, sched, todos, changes] = await Promise.all([
+    all('students', '*', ['student_id']),
+    all('schedule', 'student_id,week_no,hospital_code,dept_code,dept_raw,marker_code', ['student_id', 'week_no']),
+    all('todos', '*', ['created_at']), all('change_log', '*', ['id'])]);
+  S.students = students; S.todos = todos; S.changes = changes; S.sched = {};
+  sched.forEach(r => (S.sched[r.student_id] ||= {})[r.week_no] = r);
+  msg('');
+}
+
+// ---------- 課表匯入 ----------
+let IMP = null;
+function renderImport() { show('import'); if (!IMP) $('imp-result').innerHTML = ''; }
+$('imp-file').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('imp-info').textContent = '讀取中…'; $('imp-result').innerHTML = '';
+  try {
+    const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'});
+    const parsed = findGrid(wb);
+    if (!parsed) { $('imp-info').textContent = '找不到「學號」欄或 W1 週次欄，請確認是課表總表。'; return; }
+    IMP = {file: f.name, ...parsed, ...diffGrid(parsed)};
+    $('imp-info').textContent = `工作表「${parsed.sheet}」：${parsed.rows.length} 位學生、W${parsed.weeks[0].week}–W${parsed.weeks.at(-1).week}`;
+    renderImportResult();
+  } catch (err) { $('imp-info').textContent = '讀取失敗：' + err.message; }
+});
+function findGrid(wb) {
+  for (const name of wb.SheetNames) {
+    const g = XLSX.utils.sheet_to_json(wb.Sheets[name], {header: 1, raw: true, defval: null});
+    let idR = -1, idC = -1, wR = -1, wC = -1;
+    g.forEach((row, r) => (row || []).forEach((v, c) => {
+      const t = String(v ?? '').trim();
+      if (idR < 0 && (t === '學員學號' || t === '學號')) { idR = r; idC = c; }
+      if (wR < 0 && t === 'W1') { wR = r; wC = c; }
+    }));
+    if (idR < 0 || wR < 0) continue;
+    const weeks = []; let last = 0;
+    for (let c = wC; c < (g[wR] || []).length + 3; c++) {
+      const lab = String(g[wR][c] ?? '').trim(), m = lab.match(/^W(\d+)$/);
+      const dateLike = /^\d{2}\/?\d{2}\s*[-~]\s*\d{1,2}\/?\d{2}$/.test(String((g[wR + 1] || [])[c] ?? '').trim());
+      if (m && +m[1] === last + 1) { last = +m[1]; weeks.push({week: last, col: c}); }
+      else if (!lab && dateLike && last) { last++; weeks.push({week: last, col: c}); }
+      else break;
+    }
+    const rows = [];
+    for (let r = idR + 1; r < g.length; r++) {
+      const v = (g[r] || [])[idC]; const id = typeof v === 'number' ? String(Math.round(v)) : String(v ?? '').trim();
+      if (/^\d{9}$/.test(id)) rows.push({sid: id, name: (g[r][idC + 1] ?? '') + '', cells: weeks.map(w => g[r][w.col])});
+    }
+    return {sheet: name, weeks: weeks.filter(w => wkInfo(w.week)), rows};
+  }
+  return null;
+}
+function diffGrid({weeks, rows}) {
+  const known = new Set(S.students.map(s => s.student_id)), inFile = new Set(rows.map(r => r.sid));
+  const changes = [], unknownIds = [], badCells = [];
+  for (const r of rows) {
+    if (!known.has(r.sid)) { unknownIds.push(`${r.sid} ${r.name}`); continue; }
+    const diffs = [];
+    weeks.forEach((w, i) => {
+      const nw = parseCell(r.cells[i]);
+      if (nw && nw.error) { badCells.push(`${r.sid} W${w.week}「${nw.error}」`); return; }
+      const od = norm((S.sched[r.sid] || {})[w.week]);
+      if (keyOf(od) !== keyOf(nw)) diffs.push({week: w.week, old: od, new: nw});
+    });
+    if (diffs.length) changes.push({sid: r.sid, diffs, on: true});
+  }
+  const missing = S.students.filter(s => !inFile.has(s.student_id)).map(s => `${s.student_id} ${s.name}`);
+  return {changes, unknownIds, badCells, missing};
+}
+function renderImportResult() {
+  const I = IMP, name = id => (S.students.find(s => s.student_id === id) || {}).name || '';
+  const nWeeks = I.changes.reduce((n, c) => n + c.diffs.length, 0);
+  const notes = [];
+  if (I.badCells.length) notes.push(`<div class="note warn"><b>${I.badCells.length} 格無法辨識，這些週不會更動：</b>${esc(I.badCells.slice(0, 30).join('、'))}${I.badCells.length > 30 ? '…' : ''}<br>若是新的科別或醫院代碼，請先告訴我加進對照表。</div>`);
+  if (I.unknownIds.length) notes.push(`<div class="note warn"><b>檔案中有 ${I.unknownIds.length} 位學生不在系統內，已略過：</b>${esc(I.unknownIds.join('、'))}</div>`);
+  if (I.missing.length) notes.push(`<div class="note">系統內有 ${I.missing.length} 位學生不在這份檔案中，課表維持不變：${esc(I.missing.join('、'))}</div>`);
+  const rows = I.changes.map((c, i) => {
+    const td = buildTodos(c.diffs);
+    return `<tr><td><input type="checkbox" data-i="${i}" ${c.on ? 'checked' : ''} aria-label="套用 ${esc(c.sid)}"></td><td>${esc(c.sid)}<br>${esc(name(c.sid))}</td><td>${esc(rangeText(c.diffs[0].week, c.diffs.at(-1).week))}<br><span class="muted">${c.diffs.length} 週</span></td><td>${diffText(c.diffs).map(esc).join('<br>')}</td><td>${td.length ? `<ul class="todo-mini">${td.map(t => `<li>${esc(t.category)}｜${esc(t.target)}</li>`).join('')}</ul>` : '<span class="muted">無（僅三總內換科）</span>'}</td></tr>`;
+  }).join('');
+  $('imp-result').innerHTML = notes.join('') + (I.changes.length ? `
+    <div class="bar-actions"><b>${I.changes.length} 位學生有異動，共 ${nWeeks} 週</b>
+      <button type="button" id="imp-all">全選</button><button type="button" id="imp-none">全不選</button>
+      <button type="button" class="pri" id="imp-apply">套用勾選的異動</button></div>
+    <div class="scroll card" style="padding:0"><table class="diff"><thead><tr><th>套用</th><th>學生</th><th>週次</th><th>差異（原本 → 新的）</th><th>將產生的待辦</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<p class="note">這份課表和系統內的課表完全相同，沒有需要更新的地方。</p>');
+}
+$('imp-result').addEventListener('change', e => { const cb = e.target.closest('input[data-i]'); if (cb) IMP.changes[cb.dataset.i].on = cb.checked; });
+$('imp-result').addEventListener('click', async e => {
+  if (e.target.id === 'imp-all' || e.target.id === 'imp-none') { IMP.changes.forEach(c => c.on = e.target.id === 'imp-all'); renderImportResult(); }
+  if (e.target.id === 'imp-apply') {
+    const sel = IMP.changes.filter(c => c.on);
+    if (!sel.length) { msg('沒有勾選任何學生。'); return; }
+    e.target.disabled = true; e.target.textContent = '寫入中…';
+    try {
+      const students = sel.map(c => buildPayloadStudent(c.sid, c.diffs, '課表匯入：' + autoType(c.diffs), `來源：${IMP.file}`));
+      const r = await applyPayload(students, '匯入', IMP.file);
+      const nt = students.reduce((n, s) => n + s.todos.length, 0);
+      IMP = null; $('imp-file').value = '';
+      $('imp-info').textContent = '';
+      $('imp-result').innerHTML = `<p class="note">已更新 ${r.changes} 位學生的課表，並產生 ${nt} 項待辦。<a href="#todos">查看待辦</a>｜<a href="#changes">查看異動紀錄</a></p>`;
+    } catch (err) { e.target.disabled = false; e.target.textContent = '套用勾選的異動'; msg('寫入失敗，課表未變動：' + err.message); }
+  }
+});
+
+// ---------- 學生頁：手動異動與基本資料 ----------
+function editPanel(st) {
+  const wopts = S.weeks.map(w => `<option value="${w.week_no}">W${w.week_no}（${mmdd(w.start_date)}）</option>`).join('');
+  const sel = (id, arr, cur) => `<select id="${id}">${arr.map(v => `<option ${v === cur ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  return `<section class="card edit" id="edit-box">
+    <h3 style="margin:0">課表異動</h3>
+    <div class="row">
+      <label>起週<select id="e-from">${wopts}</select></label>
+      <label>迄週<select id="e-to">${wopts}</select></label>
+      <label>改為<select id="e-kind"><option value="dept">三總科別</option><option value="hosp">外院</option><option value="marker">標記（休學、公假…）</option><option value="clear">清空</option></select></label>
+      <label>內容<select id="e-val"></select></label>
+      <label id="e-raw-l">外院科別（選填）<input id="e-raw" placeholder="例：CV、心臟內科"></label>
+    </div>
+    <div class="row">
+      <label>異動類型${sel('e-type', ['更換醫院', '換科', '出國見實習', '休學', '延長修業', '公假', '其他'], '')}</label>
+      <label>就學狀態${sel('e-status', ['不變', '在學', '休學申請中', '休學', '延長修業未進實習'], '不變')}</label>
+      <label style="flex:1 1 240px">說明<input id="e-note" placeholder="例：家庭因素、海外見實習"></label>
+      <button type="button" id="e-preview">預覽</button>
+    </div>
+    <div id="e-out"></div>
+  </section>
+  <section class="card edit">
+    <h3 style="margin:0">基本資料</h3>
+    <div class="row">
+      <label>國考結果${sel('b-exam', ['', '通過', '未通過', '未應考', '未符資'], st.exam_result || '')}</label>
+      <label>通過梯次<input id="b-sess" value="${esc(st.exam_session || '')}"></label>
+      <label>公務機<input id="b-phone" value="${esc(st.official_phone || '')}"></label>
+      <label style="flex:1 1 240px">備註<input id="b-note" value="${esc(st.note || '')}"></label>
+      <button type="button" class="pri" id="b-save">儲存基本資料</button>
+    </div>
+    <p class="muted" style="margin:0">就學狀態請用上方「課表異動」修改，系統才會留下異動紀錄。</p>
+  </section>`;
+}
+function fillVal() {
+  const k = $('e-kind').value;
+  const opts = k === 'dept' ? Object.values(S.dept).filter(d => d.code !== '出國').map(d => [d.code, `${d.code}　${d.name}（${d.category}）`])
+    : k === 'hosp' ? Object.values(S.hosp).filter(h => h.is_external).map(h => [h.code, h.full_name || h.code])
+    : k === 'marker' ? Object.values(S.marker).map(m => [m.code, m.name]) : [];
+  $('e-val').innerHTML = opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+  $('e-val').disabled = k === 'clear';
+  $('e-raw-l').classList.toggle('hidden', k !== 'hosp');
+}
+let EDIT = null;
+function bindEdit(st) {
+  if (!$('edit-box')) return;
+  const now = weekOf(todayStr()) || 1; $('e-from').value = now; $('e-to').value = now;
+  $('e-kind').addEventListener('change', fillVal); fillVal();
+  $('e-preview').addEventListener('click', () => {
+    let a = +$('e-from').value, b = +$('e-to').value; if (a > b) [a, b] = [b, a];
+    const k = $('e-kind').value, v = $('e-val').value, raw = $('e-raw').value.trim();
+    const nw = k === 'clear' ? null : k === 'dept' ? {hospital: '三總', dept: v} : k === 'marker' ? {marker: v} : v === '出國' ? {hospital: '出國', dept: '出國'} : {hospital: v, raw: raw || undefined};
+    const diffs = [];
+    for (let w = a; w <= b; w++) { const od = norm((S.sched[st.student_id] || {})[w]); if (keyOf(od) !== keyOf(nw)) diffs.push({week: w, old: od, new: nw}); }
+    const status = $('e-status').value === '不變' ? null : $('e-status').value;
+    if (!diffs.length && !status) { $('e-out').innerHTML = '<p class="note">這幾週的課表已經是這個內容，沒有要變更的地方。</p>'; return; }
+    if (!diffs.length) diffs.push({week: a, old: norm((S.sched[st.student_id] || {})[a]), new: norm((S.sched[st.student_id] || {})[a])});
+    EDIT = buildPayloadStudent(st.student_id, diffs, $('e-type').value, $('e-note').value.trim(), status);
+    if (!diffs.some(d => keyOf(d.old) !== keyOf(d.new))) { EDIT.cells = []; EDIT.todos = []; }
+    $('e-out').innerHTML = `<div class="note"><b>將變更：</b>${esc(EDIT.old)} → ${esc(EDIT.new)}${status ? `；就學狀態 ${esc(st.status)} → ${esc(status)}` : ''}
+      <br><b>將產生 ${EDIT.todos.length} 項待辦</b>${EDIT.todos.length ? `<ul class="todo-mini">${EDIT.todos.map(t => `<li>${esc(t.category)}｜${esc(t.target)}：${esc(t.item)}</li>`).join('')}</ul>` : '（僅三總內換科，不需通知）'}</div>
+      <div class="bar-actions"><button type="button" class="pri" id="e-save">確認儲存</button></div>`;
+  });
+  $('e-out').addEventListener('click', async e => {
+    if (e.target.id !== 'e-save' || !EDIT) return;
+    e.target.disabled = true; e.target.textContent = '儲存中…';
+    try { await applyPayload([EDIT], '手動', '手動異動'); EDIT = null; renderStudent(st.student_id); msg('已儲存異動與待辦。'); }
+    catch (err) { e.target.disabled = false; e.target.textContent = '確認儲存'; msg('儲存失敗，課表未變動：' + err.message); }
+  });
+  $('b-save').addEventListener('click', async () => {
+    const patch = {exam_result: $('b-exam').value || null, exam_session: $('b-sess').value.trim() || null,
+      official_phone: $('b-phone').value.trim() || null, note: $('b-note').value.trim() || null, updated_at: new Date().toISOString()};
+    const {error} = await sb.from('students').update(patch).eq('student_id', st.student_id);
+    if (error) { msg('儲存失敗：' + error.message); return; }
+    Object.assign(st, patch); renderStudent(st.student_id); msg('基本資料已儲存。');
+  });
+}
+
+// ---------- 異動紀錄 ----------
+function renderChanges() {
+  show('changes');
+  const name = id => (S.students.find(s => s.student_id === id) || {}).name || '';
+  const rows = (S.changes || []).slice().sort((a, b) => b.id - a.id);
+  $('ch-count').textContent = `${rows.length} 筆`;
+  $('ch-table').innerHTML = `<thead><tr><th>編號</th><th>日期</th><th>學生</th><th>類型</th><th>原本</th><th>改為</th><th>說明</th><th>來源</th></tr></thead><tbody>${
+    rows.map(c => `<tr class="click" data-s="${esc(c.student_id)}"><td>${esc(c.change_no)}</td><td>${esc((c.created_at || '').slice(0, 10))}</td><td>${esc(name(c.student_id))}<br><span class="muted">${esc(c.student_id)}</span></td><td>${esc(c.change_type)}</td><td>${esc(c.old_value)}</td><td>${esc(c.new_value)}</td><td>${esc(c.note)}</td><td>${esc(c.source)}<br><span class="muted">${esc(c.status)}</span></td></tr>`).join('') || '<tr><td colspan="8">尚無異動。</td></tr>'}</tbody>`;
+}
+
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.weeks.length) start(); });
+if (/error_description=/.test(location.hash)) { const p = new URLSearchParams(location.hash.slice(1)); setTimeout(() => { $('lerr').textContent = '登入連結無效或已過期：' + p.get('error_description'); }, 0); }
 start();
 }
 </script>
